@@ -1,0 +1,14 @@
+# Development Log & Caught Issues (`PC-4354`, `H14`)
+
+Chronological record of checks, bugs caught, and refinements during the session:
+
+1. **Collection URL & issue `#6085` check:** `openrsi.foundation/openrsi-physics/2d-hubbard/` returned 404; live block page is `openrsi.foundation/openrsi-physics/hubbard-2d/H14/`. Challenge `#6085` pointed to Roth et al. v2 (`arXiv:2511.07566v2`, 22 Dec 2026).
+2. **Primary-source arXiv ID fix:** Initial fetch of `1910.14031` was wrong paper; replaced immediately with Qin et al. PRX 10, 031016 (2020) `arXiv:1910.08931`.
+3. **Qin et al. Fig. 13c vector tick direction fix:** Matplotlib y-tick segments run from `x1=90.31` to `x2=82.31`; fixed selector from `x2` to `x1`, reproducing Qin et al.'s plotted star `0.00602 ± 0.00378` via WLS `0.00601 ± 0.00378` (`5` decimal digits).
+4. **Free-fermion chemical potential sanity check:** Caught mental estimate `-0.41` vs exact TDL `mu_0(n=5/6) = -0.339955`; all reported numbers use the exact computed value.
+5. **`flint.arb(num, den)` two-argument trap:** Initial Slurm run (`63936599`) caught inconclusive Arb check because `flint.arb(num, den)` constructs a midpoint-radius ball rather than rational `num/den`. Replaced every occurrence with `flint.arb(num) / flint.arb(den)` across `exact_ed_h14.py` and `verify_h14.py`.
+6. **`e_kin_free` `mean` vs `sum/M^2` bug:** Caught immediately in Stage 1 (`e_hf = -3.135 < e_lo = -1.378`); replaced `np.mean(eps[:n_up_idx])` with `np.sum(eps[:n_up_idx]) / (M*M)` at `M = 512`, yielding certified `[-1.378426, -0.852286]` and kinetic-dual ceiling `0.280890 < 2*sqrt(2)/pi^2 = 0.286580`.
+7. **`r_expm_sym` / `c_expm_herm` row-vs-column eigenvector scaling:** Caught immediately by exact ED validation in Stage 1 (`PIN 3x2` gave `-3.072` vs `-2.159`). `LAPACKE_dsyevd`/`zheevd` in row-major stores eigenvectors in columns, so replaced `evals[i]` with `evals[k]`. Also changed Sherman-Morrison fallback from `continue` to `break` in `pin` mode to prevent double-updating row `b`.
+8. **Trial wavefunction `trial_mu` and `trial_stag` sensitivity:** `PIN 3x2` with `mu_0 = mu - U/2 = -1.1` placed `PhiT` in the wrong density sector (`n=0.706`, `dq=0.306`). Adding `trial_mu = 0.0` snapped `PIN 3x2` directly onto exact ED (`E/N = -2.15330` vs `-2.15922`, `dq = 0.03857(32)` vs `0.03887`, `0.9σ`). Similarly, adding `trial_stag = 0.25` moved half-filled `4x4` from `-0.7289` to `-0.8341`.
+9. **`12x12` PBC open-shell `pin` amplification and fixed-`mu` density drift:** Explicitly retained and documented in `proof.md` §6.3 (with exact `<n>` ranges `0.848–0.875`) rather than omitted.
+10. **Exact SymPy proof of adjacent-bond commutator norm:** Verified `eigenvals((2[D01,D02^dag])^dag(2[D01,D02^dag])) = {0:4, 1:16, 2:8}` symbolically over $\mathbb{Z}$, certifying `||[Delta_{01}, Delta_{02}^dag]|| = 1/sqrt(2)` and `c_comm = 1/2 + 3/sqrt(2)` with zero floating-point error.

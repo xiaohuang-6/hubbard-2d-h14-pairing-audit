@@ -1,0 +1,14 @@
+{
+  "C_dc_at_t1_U4_mu1": 76.62132034355965,
+  "C_dc_formula": "67*t + (7/4)*U + |mu - U/2|*c_comm",
+  "c_comm_closed_form": "1/2 + 3/sqrt(2)",
+  "c_comm_exact": 2.621320343559642,
+  "c_dc_U": 1.75,
+  "c_dc_t": 67.0,
+  "norm_Delta_ij_exact": 0.9999999999999999,
+  "norm_comm_adj_bond_exact": 0.7071067811865474,
+  "norm_comm_same_bond_exact": 0.9999999999999998,
+  "two_state_theorem": "Delta_L(h_p) >= (e_L(0) - e_L(h_p))/(2*h_p) >= sqrt(Q_0/2) - C_dc/(4*h_p*N^2*Q_0), Q_0 = max(0, P_L^PC - c_comm/(2N))",
+  "universal_delta_pin_ub_arb": "[0.286579584125378131432947069766372825582562061658161189875909 +/- 1.51e-61]",
+  "universal_delta_pin_ub_exact": "2*sqrt(2)/pi^2"
+}
