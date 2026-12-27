@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-22-case adversarial tamper test suite for PC-4354 (H14).
-Copies certs/ and data/ to a temp directory, mutates one critical invariant per
-case, and asserts verify_h14.verify_all() rejects every single mutation.
+25-case adversarial tamper test suite for PC-4354 (H14).
+Copies certs/ to a temp directory, mutates one critical invariant per case,
+and asserts verify_h14.verify_all() (and certify_al_inertia --verify for the
+shifted-Cholesky certificate cases) rejects every single mutation.
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -69,6 +71,11 @@ def main():
          lambda d: d["open_shell_theorem"].__setitem__("unrestricted_U0plus_gs_claimed", True)),
         ("22_twist_6x6_equal_spin", "bcs_equiv_h14.json",
          lambda d: [r.__setitem__("twist_dn_over_2pi", [0.25, 0.25]) for r in d["closed_shell_twist_catalog"] if r["cluster"] == "6x6"]),
+        ("23_al_e_lo_exact_mismatch", "exact_h14_cert.json",
+         lambda d: d["certified_bounds"]["anderson_lehmann_tilings"]["3x3"].__setitem__(
+             "e_lo_certified", d["certified_bounds"]["anderson_lehmann_tilings"]["3x3"]["e_lo_certified"] + 1e-5)),
+        ("24_al_delta_num_tamper", "al_inertia_shifts.json",
+         lambda d: d.__setitem__("delta_num", 8)),
     ]
     rejected = 0
     for name, fname, fn in cases:
@@ -82,8 +89,30 @@ def main():
             except Exception as e:
                 rejected += 1
                 print(f"REJECTED {name}: {type(e).__name__}")
-    print(f"TAMPER_TESTS_REJECTED={rejected}/{len(cases)}")
-    if rejected != len(cases):
+
+    # 25: Direct C++ shifted-Cholesky rejection when 3x3 (4,5) shift is raised past lambda_min
+    total = len(cases) + 1
+    with tempfile.TemporaryDirectory() as td:
+        bin_path = os.path.join(td, "certify_al_inertia")
+        subprocess.run(
+            ["g++", "-O2", "-fopenmp", "-frounding-math", "-ffp-contract=off", "-std=c++20",
+             os.path.join(ROOT, "src", "certify_al_inertia.cpp"), "-o", bin_path, "-lm"],
+            check=True,
+        )
+        shifts_mut = os.path.join(td, "al_inertia_shifts.json")
+        shutil.copyfile(os.path.join(ROOT, "certs", "al_inertia_shifts.json"), shifts_mut)
+        mutate_json(shifts_mut, lambda d: d["3x3"].__setitem__("4,5", d["3x3"]["4,5"] + 32))
+        env = dict(os.environ)
+        env.setdefault("OMP_NUM_THREADS", "4")
+        proc = subprocess.run([bin_path, "--verify", shifts_mut], env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            rejected += 1
+            print(f"REJECTED 25_al_shift_3x3_45_too_high: rc={proc.returncode}")
+        else:
+            print("FAIL (NOT REJECTED): 25_al_shift_3x3_45_too_high")
+
+    print(f"TAMPER_TESTS_REJECTED={rejected}/{total}")
+    if rejected != total:
         sys.exit(1)
 
 

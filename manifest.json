@@ -3,12 +3,13 @@
   "files": {
     "LICENSE": "80f55ab349ed27a18dbe763ddbf8ecf1059299364e32c2f9c52df6aa4d1475a5",
     "Makefile": "ad1a2f88fc8e2f34eddd517697c6a730f9e803caf81ef4989435cf793f51b71d",
-    "README.md": "17b14983bae5e546dbb778a7377dcf2268f1ca1c3e0c0f40ed2c541cb85e37e6",
+    "README.md": "538e8600596d72fc5bcfdbf0c14a31b3420f88fd175f1272aa5143b1420373af",
     "certs/afqmc_summary.json": "6d187fbc1696aff5b47d5fc729ef6e342ee62b241b5588ede618de4e295efd07",
+    "certs/al_inertia_shifts.json": "93ffc17ecfaeda798fdeddd2dca3ac891b2fd398fb498467d56e50b21ef86231",
     "certs/bcs_equiv_h14.json": "391aeafb11d4bd7d21867af9d97b931712889fc1231268911e3a08aadfe1ded1",
-    "certs/exact_h14_cert.json": "15b5cfae7bc44e2673f2b43e0fa0675419a45af45cc1568edb87d0ae26c70c76",
+    "certs/exact_h14_cert.json": "74aafd84ff806339fba618c08cfabe7870500417171cefd23b524c5222bfa306",
     "certs/theorems_h14.json": "f91bdedc336be4a304f05e9d73c8c778378915ee8a206acd977d6ab29bcec28e",
-    "check_output.txt": "52915152501fff61de993121d8d3b728abfcbb3f8edda7b5acefeaabf728a0c0",
+    "check_output.txt": "121983ccfaefd98f3c747d1de1796863ada465764db1047b65af0ca9ee54a6f3",
     "data/prod_corr/12x12_APBC_dt05.json": "0aaf16788a1a887ca79816bd223116f1540601945f762ba148445b97ace925d3",
     "data/prod_corr/12x12_PBC_dt05.json": "20d1555b6ada92cef2af2f5fc1ef61ba341ebb2bbf46052d011c95dde18e205e",
     "data/prod_corr/12x6_APBCy_dt05.json": "34164db6b1c48ad01dc49d1c40c17d6397263eb9548bb0923045a69707faa3f1",
@@ -44,17 +45,18 @@
     "data/validation/pin_3x2_hp010_tm0.json": "579047be370170ef06d95005dc306cd7f3921f5117d249ae0aaa5b8eafb95cd1",
     "data/validation/pin_4x2_hp005.json": "332af6fb95cbcddd70b58b21fd157e2df1985d60fc297568d0983296951631b9",
     "data/validation/pin_4x2_hp010.json": "7a4d266015a72bea845a7ab4ec2a2c5a173c07bcde2837b559860c1ae346cd91",
-    "log.md": "bc8cfd49f1c58800e791e36dfcb66ee23c57191a4b67161071c60d83d6ec093c",
-    "proof.md": "a65cc5eaf5f71f084d4ff273a8008245f6437071d3d586a0adf184f08fc692cf",
+    "log.md": "6ed1951e5b6d6c769d2b32d95b39779ef2a1e4f61d49b9df418054dcc9af930a",
+    "proof.md": "52a9604ec60c19a6f6864ce45c2d64397ac501475b7fe21352989c557a85c993",
     "src/analyze_afqmc_h14.py": "3db6f161f13843cefc08266a75ae4032d92a24857bae5e985f8de5ae3120caf8",
     "src/bcs_and_equiv_h14.py": "5c287413cbf091f61f8cc88c7aa995f7e880280cd302d1c15547d93a3acb2864",
+    "src/certify_al_inertia.cpp": "622832599e15ac86d902b51c888cabcea6cc945a27f42b7fb13cccb0e48b13d0",
     "src/cpafqmc_h14.cpp": "ded40660a33a7b1b5e4576997017267c872ce86221bf29468c7e56f879f7ab3f",
-    "src/exact_ed_h14.py": "9e93b9d36d63450d9f0c7e05cb95d0e6a9b8c280abf34e5949200540826c3f9d",
+    "src/exact_ed_h14.py": "9fea7c3b212fec038dfa04284de4926a5f39b04a1dc875e8777eda23edbdae26",
     "src/verify_theorems_h14.py": "81d188cabb3c79599562506d78bdb3da5b4f05e4f53ad2b3f1b173815301fc9c",
-    "tamper_test.py": "fc6fe085078491ec32db5f9820c4192cddec05ea6bb56b00f2bd707daeaa8746",
-    "trace/events.jsonl": "e4e87ce8478229ade81f5ed88917aa9251afa24462b3d4e2efaf41a7149275a8",
-    "verify.sh": "151561c9144931c3e469668d87351f16c10904d5a5eec43eaa4076b9074d5f1a",
-    "verify_h14.py": "7ccaf9ab731bb3f30a5cf5bd49c507a673e7cf35aa09ea16448ae84dab051b6a"
+    "tamper_test.py": "5f18658e72d336742675ea3b24799ca879db47c4cdffee2abed160ba78723163",
+    "trace/events.jsonl": "92601bea0168ba54cf8a460e399b3c17bc6b950fea60fa39eae49df9a3cec8c1",
+    "verify.sh": "9d13a7c7ae19d26966506f13f4f33a04f234786e20ed22feb06cbc377ae6ef45",
+    "verify_h14.py": "0215e286bc5e8e8d9e8e40b2db4b92679d02b59978a01fd40778e2d78f47bb14"
   },
-  "problem": "PC-004354"
+  "problem": "PC-4354"
 }

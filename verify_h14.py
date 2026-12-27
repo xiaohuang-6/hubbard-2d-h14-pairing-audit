@@ -4,7 +4,7 @@ Master independent verifier for PC-4354 (H14):
 Re-verifies ALL exact algebraic proofs, Q(sqrt(3)) open-shell theorem,
 operator normalization dictionary (PC-4354 = Qin = sqrt(2)*Roth),
 commutator norm bounds & 2-state Griffiths/Koma-Tasaki inequality,
-exact ED benchmarks, certified Anderson-Lehmann energy enclosure,
+exact ED benchmarks, shifted-Cholesky certified Anderson-Lehmann energy enclosure,
 universal d-wave ceiling 2*sqrt(2)/pi^2, kinetic-constrained dual ceiling,
 60-dps BCS equivalence & Roth mu-shift audit, Qin Fig. 13c WLS reproduction,
 and CP-AFQMC raw block-data re-analysis.
@@ -98,10 +98,31 @@ def verify_all(cert_dir: str | None = None, data_root: str | None = None) -> dic
     d_univ = 2 * flint.arb(2).sqrt() / (flint.arb.pi() ** 2)
     assert abs(flint.arb(thm["universal_delta_pin_ub_arb"].strip("[]").split()[0]) - d_univ) < flint.arb("1e-20")
 
-    # 5. Certified Anderson-Lehmann energy enclosure & kinetic-constrained d-wave bound
+    # 5. Certified Anderson-Lehmann energy enclosure (from al_inertia_shifts.json) & kinetic-constrained d-wave bound
     cb = exact["certified_bounds"]
+    shifts_path = os.path.join(cdir, "al_inertia_shifts.json")
+    tiling_stored = cb["anderson_lehmann_tilings"]
+    mu_map = {k: v["mu_opt_exact"] for k, v in tiling_stored.items()}
+    al_re = exact_ed_h14.compute_al_bounds_from_shifts(shifts_path, mu_map=mu_map)
+    best_al_name, best_al_frac = None, None
+    for cl_name, row_re in al_re.items():
+        row_st = tiling_stored[cl_name]
+        assert row_st["q"] == row_re["q"]
+        assert row_st["n_certified_sectors"] == row_re["n_certified_sectors"]
+        assert row_st["e_lo_certified_exact"] == row_re["e_lo_certified_exact"]
+        assert abs(row_st["e_lo_certified"] - row_re["e_lo_certified"]) < 1e-12
+        assert 0.0 <= row_st["max_gersh_ratio"] < 1.0
+        if best_al_frac is None or row_re["e_lo_certified_frac"] > best_al_frac:
+            best_al_frac = row_re["e_lo_certified_frac"]
+            best_al_name = cl_name
+    assert cb["best_e_lo_source"] == best_al_name
+    assert cb["best_e_lo_certified_exact"] == f"{best_al_frac.numerator}/{best_al_frac.denominator}"
+    assert abs(cb["best_e_lo_certified"] - float(best_al_frac)) < 1e-12
+    assert abs(cb["kappa_ub_minus_T_over_N"] - (-float(best_al_frac))) < 1e-12
+    # Verify shifted-Cholesky inertia certificate file schema & positive bounds
+    assert exact["certified_bounds"]["al_certificate_method"] == "shifted_cholesky_ieee754_directed_rounding_gershgorin"
     assert cb["best_e_lo_certified"] < cb["e_hf_certified_ub"]
-    assert cb["best_e_lo_certified"] < e43["E0_per_site"]  # Wait: finite 4x3 PBC can be lower or higher than TDL; check against non-rigorous Roth 12x12 GFMC -1.0769!
+    assert cb["best_e_lo_certified"] < e43["E0_per_site"]  # check finite 4x3 PBC lies above AL lower bound
     assert cb["best_e_lo_certified"] < -1.0769 < cb["e_hf_certified_ub"]
     assert abs(cb["certified_window_width"] - (cb["e_hf_certified_ub"] - cb["best_e_lo_certified"])) < 1e-12
     assert 0.15 < cb["kinetic_constrained_delta_pin_ub"] < float(d_univ.mid())
@@ -189,14 +210,18 @@ def verify_all(cert_dir: str | None = None, data_root: str | None = None) -> dic
         "Cp_open_shell_288": f"{float(cp288_exp.mid()):.8e}",
         "Delta_PC_tdl_Roth12r2_n56": f"{r12['tdl_at_true_n_5_6']['Delta_PC']:.6f}",
         "F0_open_shell": f"{float((flint.arb(15).sqrt()/8).mid()):.6f}",
+        "al_blocks": cb["al_total_certified_blocks"],
+        "al_max_gersh_ratio": f"{cb['al_global_max_gersh_ratio']:.3e}",
+        "al_sectors": cb["al_total_certified_sectors"],
         "bcs_equiv_res_hp1e6": f"{eq33['equivalence_residual_hp_1e-6']:.2e}",
         "block": "H14",
         "c_comm_exact": f"{thm['c_comm_exact']:.6f}",
         "claim_type": "partial_result",
-        "e_hi_cert": f"{cb['e_hf_certified_ub']:.6f}",
-        "e_lo_cert": f"{cb['best_e_lo_certified']:.6f}",
+        "e_hi_cert": f"{math.ceil(cb['e_hf_certified_ub'] * 1e6) / 1e6:.6f}",
+        "e_lo_cert": f"{math.floor(cb['best_e_lo_certified'] * 1e6) / 1e6:.6f}",
+        "e_lo_cert_exact": cb["best_e_lo_certified_exact"],
         "e_lo_source": cb["best_e_lo_source"],
-        "e_win_width": f"{cb['certified_window_width']:.6f}",
+        "e_win_width": f"{math.ceil(cb['certified_window_width'] * 1e6) / 1e6:.6f}",
         "ed_4x3_PBC_E_site": f"{e43['E0_per_site']:.8f}",
         "ed_4x3_PBC_P_PC": f"{e43['P_PC']:.8f}",
         "kin_delta_pin_ub": f"{cb['kinetic_constrained_delta_pin_ub']:.6f}",

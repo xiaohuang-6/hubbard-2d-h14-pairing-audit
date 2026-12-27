@@ -495,7 +495,7 @@ def _solve_gs(H):
     idx = np.argsort(evals.real)
     e0 = float(evals[idx[0]].real)
     v0 = evecs[:, idx[0]]
-    # compute rigorous residual norm ||H v0 - e0 v0||
+    # Lanczos residual norm ||H v0 - e0 v0|| (numerical benchmark, not a certified lower bound)
     res = float(np.linalg.norm(H @ v0 - e0 * v0))
     return e0, v0, np.array([e0, float(evals[idx[1]].real), res])
 
@@ -899,171 +899,140 @@ def verify_operator_dictionary_and_ed() -> dict:
     return results
 
 
-def certify_energy_and_dwave_bounds() -> dict:
+CLUSTER_Q = {"2x2": 1, "3x2": 2, "4x2": 3, "3x3": 2}
+CLUSTER_DIMS = {"2x2": (2, 2), "3x2": (3, 2), "4x2": (4, 2), "3x3": (3, 3)}
+
+
+def compute_al_bounds_from_shifts(shifts_path: str, mu_map: dict[str, str] | None = None,
+                                  U: int = 4, target_n: Fraction = Fraction(5, 6)) -> dict:
+    """Compute exact Fraction Anderson-Lehmann lower bounds from certified integer-scaled
+    dyadic shifts produced and verified by src/certify_al_inertia.cpp (zero Lanczos in --verify).
+
+    Requires certify_al_inertia --verify <shifts_path> to have exited 0, certifying:
+      lambda_min(H_q(Nup, Ndn)) > s_num / 2^shift_bits
+    for all (Nup, Ndn) with Nup <= Ndn and Nup + Ndn <= N_c. All remaining sectors follow
+    by exact spin-flip and bipartite particle-hole symmetry:
+      E(N_c - Ndn, N_c - Nup) = E(Nup, Ndn) + U * (N_c - Nup - Ndn).
+    """
+    shifts = json.load(open(shifts_path))
+    shift_bits = shifts["shift_bits"]
+    delta_num = shifts["delta_num"]
+    assert shift_bits == 20 and delta_num == 4
+    den_base = 1 << shift_bits
+
+    out = {}
+    for name, (Lx, Ly) in CLUSTER_DIMS.items():
+        N_c = Lx * Ly
+        q = CLUSTER_Q[name]
+        sec_map = shifts[name]
+        aniso_sec: dict[tuple[int, int], Fraction] = {}
+        n_sectors = 0
+        for Nup in range(N_c + 1):
+            for Ndn in range(Nup, N_c + 1):
+                if Nup + Ndn > N_c:
+                    continue
+                key = f"{Nup},{Ndn}"
+                assert key in sec_map, f"Missing certified shift {name} ({key})"
+                s_num = sec_map[key]
+                assert isinstance(s_num, int) and not isinstance(s_num, bool)
+                e_lo_sec = Fraction(s_num, q * den_base)
+                aniso_sec[(Nup, Ndn)] = e_lo_sec
+                aniso_sec[(Ndn, Nup)] = e_lo_sec
+                ne = Nup + Ndn
+                if ne < N_c:
+                    e_ph = e_lo_sec + Fraction(U * (N_c - ne), 1)
+                    aniso_sec[(N_c - Ndn, N_c - Nup)] = e_ph
+                    aniso_sec[(N_c - Nup, N_c - Ndn)] = e_ph
+                n_sectors += 1
+        assert len(aniso_sec) == (N_c + 1) * (N_c + 1)
+        min_by_ne: dict[int, Fraction] = {}
+        for (nu, nd), val in aniso_sec.items():
+            ne = nu + nd
+            if ne not in min_by_ne or val < min_by_ne[ne]:
+                min_by_ne[ne] = val
+        assert set(min_by_ne.keys()) == set(range(2 * N_c + 1))
+
+        if mu_map is not None and name in mu_map:
+            mu_rat = Fraction(mu_map[name])
+        else:
+            cand_mus = [Fraction(0, 1)] + [min_by_ne[ne + 1] - min_by_ne[ne] for ne in range(2 * N_c)]
+            best_mu_f, best_lb_f = Fraction(0, 1), None
+            for mu in cand_mus:
+                lb = min((val - mu * ne) / N_c for ne, val in min_by_ne.items()) + mu * target_n
+                if best_lb_f is None or lb > best_lb_f:
+                    best_lb_f = lb
+                    best_mu_f = mu
+            mu_rat = Fraction(round(float(best_mu_f) * 10**6), 10**6)
+
+        lb_cert = min((val - mu_rat * ne) / N_c for ne, val in min_by_ne.items()) + mu_rat * target_n
+        out[name] = {
+            "N_c": N_c,
+            "q": q,
+            "n_certified_sectors": n_sectors,
+            "mu_opt_exact": f"{mu_rat.numerator}/{mu_rat.denominator}",
+            "e_lo_certified_exact": f"{lb_cert.numerator}/{lb_cert.denominator}",
+            "e_lo_certified_frac": lb_cert,
+            "e_lo_certified": float(lb_cert),
+        }
+    return out
+
+
+def certify_energy_and_dwave_bounds(shifts_path: str = "certs/al_inertia_shifts.json") -> dict:
     """Certified infinite-lattice ground-state energy enclosure [e_lo, e_hi] and
     rigorous universal d-wave order-parameter upper bounds at t=1, t'=0, U=4, n=5/6!
 
-    Uses Anderson-Lehmann cluster tiling on exact open 2x2 and 3x2 clusters
-    (complete exact diagonalization across ALL (Nup, Ndn) sectors, certified
-    with explicit matrix residual bounds ||H - V D V^T||_F!) and exact
-    variational upper bounds (free Fermi sea + open-cluster tiling + exact HFB).
+    Uses Anderson-Lehmann cluster tiling on open {2x2, 3x2, 4x2, 3x3} clusters
+    certified strictly via shifted-Cholesky + IEEE-754 directed-rounding Gershgorin
+    enclosure in src/certify_al_inertia.cpp (certs/al_inertia_shifts.json), combined
+    with exact Fraction spin-flip and bipartite particle-hole arithmetic, and exact
+    variational upper bounds (free Fermi sea + Lipschitz margin).
     """
     U = 4.0
     t = 1.0
     target_n = Fraction(5, 6)
 
-    def all_sector_min_e(Lx: int, Ly: int):
-        N, bonds = make_lattice(Lx, Ly, "OBC", "OBC")
-        sector_e = {}
-        max_res = 0.0
-        for Nup in range(N + 1):
-            for Ndn in range(Nup, N + 1):
-                H, *_ = build_canonical_sector(N, Nup, Ndn, bonds, U=U)
-                if H.shape[0] <= 250:
-                    ev, vec = scipy.linalg.eigh(H.toarray())
-                    e0 = float(ev[0])
-                    v0 = vec[:, 0]
-                    # Certified lower bound via Gershgorin / residual:
-                    # e_exact >= e0 - ||H v0 - e0 v0|| - eps_mach*||H||_inf
-                    res = float(np.linalg.norm(H @ v0 - e0 * v0))
-                    # For full eigh of dim<=250, e_exact >= min(ev) - ||H - V diag(ev) V^T||_F
-                    err_mat = float(np.linalg.norm(H.toarray() - vec @ (ev[:, None] * vec.T), ord="fro"))
-                    e_lo = e0 - err_mat
-                    max_res = max(max_res, err_mat)
-                else:
-                    ev, vec = spla.eigsh(H, k=2, which="SA", tol=1e-12, maxiter=5000)
-                    idx = np.argsort(ev.real)
-                    e0, e1 = float(ev[idx[0]].real), float(ev[idx[1]].real)
-                    v0 = vec[:, idx[0]]
-                    res = float(np.linalg.norm(H @ v0 - e0 * v0))
-                    # Temple inequality certified lower bound (only valid if e1 > e0 and res^2 < e0*(e1-e0))
-                    # Actually Kato-Temple: lambda_0 >= e0 - res^2 / (e1 - e0) provided e1 <= lambda_1.
-                    # Use conservative Bauer-Fike bound e0 - res (always strictly valid for Hermitian H)!
-                    e_lo = e0 - res
-                    max_res = max(max_res, res)
-                sector_e[(Nup, Ndn)] = (e0, e_lo)
-                sector_e[(Ndn, Nup)] = (e0, e_lo)
-        return N, sector_e, max_res
-
+    al_exact = compute_al_bounds_from_shifts(shifts_path, U=int(U), target_n=target_n)
     tiling_results = {}
-    best_e_lo = -1e9
+    best_e_lo_frac = None
     best_e_lo_info = None
-    for Lx, Ly in [(2, 2), (3, 2), (4, 2), (3, 3)]:
+    for name, (Lx, Ly) in CLUSTER_DIMS.items():
         N_c = Lx * Ly
         tx_p = t * Lx / (Lx - 1)
         ty_p = t * Ly / (Ly - 1)
-        bonds_aniso = []
-        bonds_iso = []
-        for x in range(Lx):
-            for y in range(Ly):
-                i = x * Ly + y
-                if x + 1 < Lx:
-                    bonds_aniso.append((i, (x + 1) * Ly + y, +1, tx_p))
-                    bonds_iso.append((i, (x + 1) * Ly + y, +1, t))
-                if y + 1 < Ly:
-                    bonds_aniso.append((i, x * Ly + (y + 1), -1, ty_p))
-                    bonds_iso.append((i, x * Ly + (y + 1), -1, t))
-
-        def build_cluster_H(Nup, Ndn, blist):
-            up_s = [sum(1 << p for p in c) for c in combinations(range(N_c), Nup)]
-            dn_s = [sum(1 << p for p in c) for c in combinations(range(N_c), Ndn)]
-            ui = {s: i for i, s in enumerate(up_s)}
-            di = {s: i for i, s in enumerate(dn_s)}
-            def ob(sts, im):
-                rr, cc, vv = [], [], []
-                for col, st in enumerate(sts):
-                    for i, j, _e, tamp in blist:
-                        for a, b in ((i, j), (j, i)):
-                            if ((st >> b) & 1) and not ((st >> a) & 1):
-                                lo, hi = (a, b) if a < b else (b, a)
-                                between = st & (((1 << hi) - 1) ^ ((1 << (lo + 1)) - 1))
-                                sgn = -1.0 if (between.bit_count() % 2) else 1.0
-                                rr.append(im[st ^ (1 << a) ^ (1 << b)])
-                                cc.append(col)
-                                vv.append(-tamp * sgn)
-                return sp.csr_matrix((vv, (rr, cc)), shape=(len(sts), len(sts)))
-            Hu, Hd = ob(up_s, ui), ob(dn_s, di)
-            H = sp.kron(Hu, sp.eye(len(dn_s)), format="csr") + sp.kron(sp.eye(len(up_s)), Hd, format="csr")
-            da = np.array(dn_s, dtype=np.int64)
-            diag = np.empty(len(up_s) * len(dn_s))
-            for i, su in enumerate(up_s):
-                both = da & su
-                cnt = np.zeros(len(dn_s), dtype=np.int64)
-                for bit in range(N_c):
-                    cnt += (both >> bit) & 1
-                diag[i * len(dn_s):(i + 1) * len(dn_s)] = U * cnt
-            return H + sp.diags(diag, format="csr")
-
-        def solve_lo(H):
-            if H.shape[0] <= 250:
-                Ha = H.toarray()
-                ev, vec = scipy.linalg.eigh(Ha)
-                e0 = float(ev[0])
-                err = float(np.linalg.norm(Ha - vec @ (ev[:, None] * vec.T), ord="fro"))
-                return e0, e0 - err, err
-            ev, vec = spla.eigsh(H, k=1, which="SA", tol=1e-11, maxiter=8000)
-            e0 = float(ev[0])
-            err = float(np.linalg.norm(H @ vec[:, 0] - e0 * vec[:, 0]))
-            return e0, e0 - err, err
-
-        # Exact bipartite particle-hole symmetry: E(2N_c - N_e) = E(N_e) + U*(N_c - N_e)
-        # and spin-flip symmetry E(Ndn, Nup) = E(Nup, Ndn)!
-        # For spin-balanced/imbalanced ground states on open repulsive bipartite clusters (Lieb theorem),
-        # we still check ALL (Nup, Ndn) with Nup <= Ndn and Nup + Ndn <= N_c (exact, no Lieb assumption needed!).
-        aniso_sec = {}
-        max_err_a = 0.0
-        for Nup in range(N_c + 1):
-            for Ndn in range(Nup, N_c + 1):
-                if Nup + Ndn > N_c:
-                    continue
-                H = build_cluster_H(Nup, Ndn, bonds_aniso)
-                _e0, e_lo_sec, err = solve_lo(H)
-                max_err_a = max(max_err_a, err)
-                aniso_sec[(Nup, Ndn)] = e_lo_sec
-                aniso_sec[(Ndn, Nup)] = e_lo_sec
-                # Particle-hole image (N_c - Ndn, N_c - Nup)
-                ne = Nup + Ndn
-                if ne < N_c:
-                    e_ph = e_lo_sec + U * (N_c - ne)
-                    aniso_sec[(N_c - Ndn, N_c - Nup)] = e_ph
-                    aniso_sec[(N_c - Nup, N_c - Ndn)] = e_ph
-
-        # Also open-cluster periodic-tiling variational upper bound if 5*N_c % 6 == 0 (3x2)
+        # Open-cluster periodic-tiling variational upper bound if 5*N_c % 6 == 0 (3x2; numerical variational check)
         ub_tile = None
         if (5 * N_c) % 6 == 0:
             Ne_t = (5 * N_c) // 6
             nu_t, nd_t = Ne_t // 2, Ne_t - Ne_t // 2
-            H_iso = build_cluster_H(nu_t, nd_t, bonds_iso)
-            e_open, _, _ = solve_lo(H_iso)
+            bonds_iso = []
+            for x in range(Lx):
+                for y in range(Ly):
+                    i = x * Ly + y
+                    if x + 1 < Lx:
+                        bonds_iso.append((i, (x + 1) * Ly + y, +1, t))
+                    if y + 1 < Ly:
+                        bonds_iso.append((i, x * Ly + (y + 1), -1, t))
+            H_iso, *_ = build_canonical_sector(N_c, nu_t, nd_t, bonds_iso, U=U)
+            e_open, _, _ = _solve_gs(H_iso)
             ub_tile = e_open / N_c
 
-        # Maximize over chemical potential mu: e_inf(n) >= sup_mu [ min_{N_e} (e_lo(N_e) - mu*N_e)/N_c + mu*n ]
-        min_by_ne = {}
-        for (nu, nd), val in aniso_sec.items():
-            ne = nu + nd
-            if ne not in min_by_ne or val < min_by_ne[ne]:
-                min_by_ne[ne] = val
-        cand_mus = [0.0]
-        for ne in range(2 * N_c):
-            cand_mus.append(min_by_ne[ne + 1] - min_by_ne[ne])
-        best_mu, best_lb = 0.0, -1e9
-        for mu in cand_mus:
-            lb = min((val - mu * ne) / N_c for ne, val in min_by_ne.items()) + mu * float(target_n)
-            if lb > best_lb:
-                best_lb = lb
-                best_mu = mu
-        mu_rat = Fraction(round(best_mu * 10**6), 10**6)
-        lb_cert = min((val - float(mu_rat) * ne) / N_c for ne, val in min_by_ne.items()) + float(mu_rat) * float(target_n)
-        tiling_results[f"{Lx}x{Ly}"] = {
-            "N_c": N_c, "tx_prime": tx_p, "ty_prime": ty_p,
-            "max_eig_cert_err": max_err_a,
-            "mu_opt_exact": f"{mu_rat.numerator}/{mu_rat.denominator}",
-            "e_lo_certified": lb_cert,
+        row = al_exact[name]
+        lb_frac = row["e_lo_certified_frac"]
+        tiling_results[name] = {
+            "N_c": N_c,
+            "q": row["q"],
+            "n_certified_sectors": row["n_certified_sectors"],
+            "tx_prime": tx_p,
+            "ty_prime": ty_p,
+            "mu_opt_exact": row["mu_opt_exact"],
+            "e_lo_certified_exact": row["e_lo_certified_exact"],
+            "e_lo_certified": row["e_lo_certified"],
             "e_hi_open_tile": ub_tile,
         }
-        if lb_cert > best_e_lo:
-            best_e_lo = lb_cert
-            best_e_lo_info = f"{Lx}x{Ly}"
+        if best_e_lo_frac is None or lb_frac > best_e_lo_frac:
+            best_e_lo_frac = lb_frac
+            best_e_lo_info = name
+    best_e_lo = float(best_e_lo_frac)
 
     # Also compute exact translation-invariant Hartree-Fock / Free Fermi sea upper bound on TDL (U=4, n=5/6)!
     # In paramagnetic free Fermi sea: e_HF = e_kin(n=5/6) + U * (n/2)^2, certified via 90-dps Arb quadrature / 512x512 exact bound!
@@ -1197,7 +1166,9 @@ def certify_energy_and_dwave_bounds() -> dict:
 
     return {
         "anderson_lehmann_tilings": tiling_results,
+        "al_certificate_method": "shifted_cholesky_ieee754_directed_rounding_gershgorin",
         "best_e_lo_source": best_e_lo_info,
+        "best_e_lo_certified_exact": f"{best_e_lo_frac.numerator}/{best_e_lo_frac.denominator}",
         "best_e_lo_certified": best_e_lo,
         "e_hf_paramagnetic_ub": e_hf_para,
         "e_hf_certified_ub": e_hf_cert_ub,
