@@ -77,7 +77,7 @@ def analyze_dir(root: str) -> dict:
             plm, plse = mean_se(d["blk_PL_raw"])
             pcm, pcse = mean_se(d["blk_PL_conn"])
             qcm, qcse = mean_se(d["blk_QL_conn"])
-            out["production_corr"][name] = {
+            row_c = {
                 "Lx": d["Lx"], "Ly": d["Ly"], "N": d["N"],
                 "tx": d["tx"], "ty": d["ty"], "dt": d["dt"],
                 "E_per_site": em, "E_se": ese,
@@ -94,6 +94,12 @@ def analyze_dir(root: str) -> dict:
                 "Fmix_k_ky0": d.get("Fmix_k_ky0", []),
                 "n_blk": len(d["blk_E"]),
             }
+            if d.get("opp_twist"):
+                row_c["opp_twist"] = True
+                row_c["tx_dn"] = d["tx_dn"]
+                row_c["ty_dn"] = d["ty_dn"]
+                row_c["has_inv_k"] = d.get("has_inv_k", True)
+            out["production_corr"][name] = row_c
 
     prod_pin = os.path.join(root, "data", "prod_pin")
     if os.path.isdir(prod_pin):

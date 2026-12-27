@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-16-case adversarial tamper test suite for PC-4354 (H14).
+22-case adversarial tamper test suite for PC-4354 (H14).
 Copies certs/ and data/ to a temp directory, mutates one critical invariant per
 case, and asserts verify_h14.verify_all() rejects every single mutation.
 """
@@ -61,6 +61,14 @@ def main():
          lambda d: d["qin_fig13c_digitized"].__setitem__("free_U0_wls_intercept", 0.0005)),
         ("18_roth_bcs_chi2", "bcs_equiv_h14.json",
          lambda d: d["qin_fig13c_digitized"].__setitem__("chi2_qin_vs_roth_12r2_bcs_5dof", 5.0)),
+        ("19_thm2_sector_restriction", "exact_h14_cert.json",
+         lambda d: d["open_shell_theorem"].__setitem__("sector_restriction", "full_Sz0")),
+        ("20_thm2_level8_degen", "exact_h14_cert.json",
+         lambda d: d["open_shell_theorem"].__setitem__("HU_Sz0_lowest_level_8_degeneracy", 1)),
+        ("21_thm2_unrestricted_gs", "exact_h14_cert.json",
+         lambda d: d["open_shell_theorem"].__setitem__("unrestricted_U0plus_gs_claimed", True)),
+        ("22_twist_6x6_equal_spin", "bcs_equiv_h14.json",
+         lambda d: [r.__setitem__("twist_dn_over_2pi", [0.25, 0.25]) for r in d["closed_shell_twist_catalog"] if r["cluster"] == "6x6"]),
     ]
     rejected = 0
     for name, fname, fn in cases:

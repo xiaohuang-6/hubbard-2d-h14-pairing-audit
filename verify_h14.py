@@ -48,6 +48,11 @@ def verify_all(cert_dir: str | None = None, data_root: str | None = None) -> dic
     assert os_stored["lambda_1_canonical"] == os_check["lambda_1_canonical"] == "-1/16"
     assert os_stored["B1_gap_canonical"] == os_check["B1_gap_canonical"] == "1"
     assert os_stored["HU_K0_eigenvalues_times_N_over_U"] == [8, 8, 8, 12]
+    assert os_stored["HU_S0_K0_eigenvalues_times_N_over_U"] == [8, 12]
+    assert os_stored["HU_Sz0_lowest_level_8_degeneracy"] == 7
+    assert os_stored["HU_Sz0_lowest_level_8_breakdown"] == {"S0_K0_B1": 1, "S1_K0_E": 2, "S1_K_diag": 4}
+    assert os_stored["sector_restriction"] == "S=0, K=0"
+    assert os_stored["unrestricted_U0plus_gs_claimed"] is False
     assert os_stored["gMg_exact"] == os_check["gMg_exact"] == "15*(7 + 4*sqrt(3))/64"
     s3 = flint.arb(3).sqrt()
     gMg = (flint.arb(15) / flint.arb(64)) * (7 + 4 * s3)
@@ -126,6 +131,16 @@ def verify_all(cert_dir: str | None = None, data_root: str | None = None) -> dic
     eq33 = bcs["bcs_and_roth_audit"]["bcs_equivalence_and_windows"]["D0_0.03330"]
     assert eq33["equivalence_residual_hp_1e-6"] < 1e-4
 
+    # Verify closed-shell twist catalog preserves (k, -k) pairing (opposite twists for non-TRIM points)
+    for row in bcs["closed_shell_twist_catalog"]:
+        tx, ty = row["best_twist_over_2pi"]
+        assert row["preserves_k_minus_k_pairing"] is True
+        if (tx in (0.0, 0.5)) and (ty in (0.0, 0.5)):
+            assert row["twist_spin_convention"] == "TRIM_self_conjugate"
+        else:
+            assert row["twist_spin_convention"] == "opposite_spin_twists"
+            assert row["twist_dn_over_2pi"] == [-tx, -ty]
+
     # Qin Fig. 13c WLS reproduction check (when digitized data present)
     q13 = bcs["qin_fig13c_digitized"]
     if q13.get("available"):
@@ -151,6 +166,15 @@ def verify_all(cert_dir: str | None = None, data_root: str | None = None) -> dic
         vr = afq_re["production_corr"][k]
         assert abs(v["E_per_site"] - vr["E_per_site"]) < 1e-12
         assert abs(v["Q_L_PC_conn"] - vr["Q_L_PC_conn"]) < 1e-12
+        tx, ty = v["tx"], v["ty"]
+        is_trim = (abs(tx) < 1e-12 or abs(tx - 0.5) < 1e-12) and (abs(ty) < 1e-12 or abs(ty - 0.5) < 1e-12)
+        if not is_trim:
+            assert v.get("opp_twist") is True and v.get("has_inv_k") is True
+            assert abs(v["tx_dn"] + tx) < 1e-12 and abs(v["ty_dn"] + ty) < 1e-12
+    # Check matched 1/(2N) cylinder normalization ratio (21/24)^2 for 4x3 cylinder ED vs CP-AFQMC
+    e43c = exact["ed_and_operator_dictionary"]["exact_4x3_n5_6_U4"]["CYL_OBCx_PBCy"]
+    assert e43c["Nb"] == 21 and e43c["N"] == 12
+    assert abs(e43c["P_PC"] * (21.0 / 24.0) ** 2 - 0.0266122204) < 1e-8
     assert set(afq_re["production_pin"].keys()) == set(afq["production_pin"].keys())
     for k, v in afq["production_pin"].items():
         vr = afq_re["production_pin"][k]

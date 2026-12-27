@@ -13,7 +13,7 @@
 //               factors, d-wave pair correlation C_p^{PC}(r), P_L^{PC}, Q_L^{PC}, and
 //               momentum-space mixed estimator F_{mix}(k) and lambda_0 (exact Wick subtraction!).
 //
-// Compile on Perlmutter CPU (PrgEnv-gnu + cray-libsci):
+// Compile on HPC CPU (GNU + cray-libsci):
 //   g++ -O3 -std=c++20 -fopenmp -march=native cpafqmc_h14.cpp -o cpafqmc_h14 -lsci_gnu_mp -lm
 // (or via CC / craype wrapper).
 
@@ -490,7 +490,9 @@ static PinResult run_pin_cpafqmc(const PinConfig& cfg) {
             double delta = f - 1.0;
             wk.wt *= 0.5 * psum;
             if (cfg.exact_check) wk.sgn *= (r_ch >= 0 ? 1.0 : -1.0);
-            wk.ov *= r_ch;
+            // r_ch includes scalar HS prefactor exp(-gamma*s); det(PhiT^T W) does not.
+            double pref = take_plus ? em_g : ep_g;
+            wk.ov *= (r_ch / pref);
 
             // Update walker rows a and b
             for (int c = 0; c < Ne_ph; ++c) {
@@ -567,7 +569,7 @@ static PinResult run_pin_cpafqmc(const PinConfig& cfg) {
         double ov_new = 0.0;
         r_overlap_and_gf(M, Ne_ph, PhiT.data(), wk.W.data(), ov_new, invO.data(), G.data(), Obuf, ipiv, Wm);
         if (ov_new == 0.0 || (!cfg.exact_check && ov_new * wk.ov <= 0.0)) { wk.wt = 0.0; return; }
-        if (cfg.exact_check) wk.sgn *= (ov_new * wk.ov >= 0 ? 1.0 : -1.0);
+        if (cfg.exact_check) { wk.sgn *= (ov_new * wk.ov >= 0 ? 1.0 : -1.0); wk.wt *= std::abs(ov_new / wk.ov); }
         else wk.wt *= (ov_new / wk.ov);
         wk.ov = ov_new;
 
@@ -589,7 +591,9 @@ static PinResult run_pin_cpafqmc(const PinConfig& cfg) {
             double delta = f - 1.0;
             wk.wt *= 0.5 * psum;
             if (cfg.exact_check) wk.sgn *= (r_ch >= 0 ? 1.0 : -1.0);
-            wk.ov *= r_ch;
+            // r_ch includes scalar HS prefactor exp(-gamma*s); det(PhiT^T W) does not.
+            double pref = take_plus ? em_g : ep_g;
+            wk.ov *= (r_ch / pref);
 
             for (int c = 0; c < Ne_ph; ++c) {
                 wk.W[a * Ne_ph + c] *= f;
@@ -623,7 +627,7 @@ static PinResult run_pin_cpafqmc(const PinConfig& cfg) {
         wk.W.swap(tmpW);
         r_overlap_and_gf(M, Ne_ph, PhiT.data(), wk.W.data(), ov_new, nullptr, nullptr, Obuf, ipiv, Wm);
         if (ov_new == 0.0 || (!cfg.exact_check && ov_new * wk.ov <= 0.0)) { wk.wt = 0.0; return; }
-        if (cfg.exact_check) wk.sgn *= (ov_new * wk.ov >= 0 ? 1.0 : -1.0);
+        if (cfg.exact_check) { wk.sgn *= (ov_new * wk.ov >= 0 ? 1.0 : -1.0); wk.wt *= std::abs(ov_new / wk.ov); }
         else wk.wt *= (ov_new / wk.ov);
         wk.ov = ov_new;
 
@@ -634,9 +638,9 @@ static PinResult run_pin_cpafqmc(const PinConfig& cfg) {
             if (ov_new == 0.0) { wk.wt = 0.0; return; }
             wk.ov = ov_new;
         }
-        // Soft weight cap against rare outlier spikes
+        // Soft weight cap against rare outlier spikes (CP mode only)
         double wcap = 100.0;
-        if (wk.wt > wcap) wk.wt = wcap;
+        if (!cfg.exact_check && wk.wt > wcap) wk.wt = wcap;
         if (wk.wt < 0.0 || !std::isfinite(wk.wt)) wk.wt = 0.0;
     };
     (void)step_walker;
@@ -733,6 +737,7 @@ struct CorrConfig {
     bool exact_check = false;
     bool use_bcs_like_trial = false; // optional small d-wave break / UHF symmetry check
     double trial_stag = 0.0;         // staggered AFM field in trial WF only (breaks HF shell)
+    bool opp_twist = false;          // if true, spin-up uses (+tx,+ty), spin-down uses (-tx,-ty) in uniform gauge
 };
 
 static void run_corr_cpafqmc(const CorrConfig& cfg) {
@@ -740,19 +745,43 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
     const int N = lat.N, Nup = cfg.Nup, Ndn = cfg.Ndn;
     const bool is_complex = (std::abs(cfg.tx) > 1e-12 || std::abs(cfg.ty) > 1e-12);
     assert(is_complex || (!is_complex)); // both supported cleanly via complex<double> path!
-
-    // Build complex N x N kinetic Hamiltonian H_k
-    std::vector<cd> Hk(N * N, cd(0.0, 0.0));
-    for (const auto& b : lat.bonds) {
-        cd ph(b.phase_re, b.phase_im);
-        Hk[b.i * N + b.j] += -cfg.t * std::conj(ph);
-        Hk[b.j * N + b.i] += -cfg.t * ph;
+    if (cfg.opp_twist && (!cfg.pbc_x || !cfg.pbc_y)) {
+        std::cerr << "ERROR: opp_twist requires periodic BCs in both directions!\n";
+        std::exit(1);
     }
-    std::vector<cd> eKhalf = c_expm_herm(N, Hk, 0.5 * cfg.dt);
+
+    // Build complex N x N kinetic Hamiltonians Hku, Hkd
+    // When opp_twist is true, use uniform-twist gauge:
+    //   Hku[i, j] = -t * exp(+i * theta_e), Hkd[i, j] = -t * exp(-i * theta_e)
+    // where theta_x = 2*pi*tx/Lx, theta_y = 2*pi*ty/Ly.
+    // This preserves time-reversal symmetry, (k_u, -k_u) pairing, and exact periodicity
+    // of the gauge-covariant singlet bond pair operator Delta_{ij}.
+    const double thx = cfg.opp_twist ? (2.0 * PI * cfg.tx / cfg.Lx) : 0.0;
+    const double thy = cfg.opp_twist ? (2.0 * PI * cfg.ty / cfg.Ly) : 0.0;
+    std::vector<cd> Hku(N * N, cd(0.0, 0.0)), Hkd(N * N, cd(0.0, 0.0));
+    if (cfg.opp_twist) {
+        for (const auto& b : lat.bonds) {
+            double th = (b.eta == +1) ? thx : thy;
+            cd pu = std::exp(cd(0.0, th));
+            Hku[b.i * N + b.j] += -cfg.t * pu;
+            Hku[b.j * N + b.i] += -cfg.t * std::conj(pu);
+            Hkd[b.i * N + b.j] += -cfg.t * std::conj(pu);
+            Hkd[b.j * N + b.i] += -cfg.t * pu;
+        }
+    } else {
+        for (const auto& b : lat.bonds) {
+            cd ph(b.phase_re, b.phase_im);
+            Hku[b.i * N + b.j] += -cfg.t * std::conj(ph);
+            Hku[b.j * N + b.i] += -cfg.t * ph;
+        }
+        Hkd = Hku;
+    }
+    std::vector<cd> eKhalf_u = c_expm_herm(N, Hku, 0.5 * cfg.dt);
+    std::vector<cd> eKhalf_d = cfg.opp_twist ? c_expm_herm(N, Hkd, 0.5 * cfg.dt) : eKhalf_u;
     // For back-propagation, eKhalf^dagger = eKhalf (Hermitian!)
     std::vector<cd> PhiTu, PhiTd;
     if (std::abs(cfg.trial_stag) > 1e-12) {
-        std::vector<cd> Htu = Hk, Htd = Hk;
+        std::vector<cd> Htu = Hku, Htd = Hkd;
         for (int i = 0; i < N; ++i) {
             double s = (lat.parity[i] == 0) ? +cfg.trial_stag : -cfg.trial_stag;
             Htu[i * N + i] -= s;
@@ -761,8 +790,8 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
         PhiTu = c_lowest_evecs(N, Htu, Nup);
         PhiTd = c_lowest_evecs(N, Htd, Ndn);
     } else {
-        PhiTu = c_lowest_evecs(N, Hk, Nup);
-        PhiTd = c_lowest_evecs(N, Hk, Ndn);
+        PhiTu = c_lowest_evecs(N, Hku, Nup);
+        PhiTd = c_lowest_evecs(N, Hkd, Ndn);
     }
 
     // Spin-channel Hirsch HS transform for repulsive +U * n_{i,up} * n_{i,dn}:
@@ -801,33 +830,38 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
     std::mt19937_64 master_rng(cfg.seed + 987654321ULL);
 
     // Precompute site-pair term metadata for fast d-wave pair correlation!
-    std::vector<std::vector<std::tuple<int, int, int>>> site_terms(N);
+    // Each entry is (a, b, eta, ph_ab) for Delta_{a,b} = (ph_ab c_{a,up} c_{b,dn} + conj(ph_ab) c_{b,up} c_{a,dn})/sqrt(2).
+    // In uniform opposite-twist gauge: ph_ab = exp(-i theta_e) for (i->j), exp(+i theta_e) for (j->i).
+    std::vector<std::vector<std::tuple<int, int, int, cd>>> site_terms(N);
     for (const auto& b : lat.bonds) {
-        site_terms[b.i].emplace_back(b.i, b.j, b.eta);
-        site_terms[b.j].emplace_back(b.j, b.i, b.eta);
+        double th = cfg.opp_twist ? ((b.eta == +1) ? thx : thy) : 0.0;
+        cd ph_ij = cfg.opp_twist ? std::exp(cd(0.0, -th)) : cd(1.0, 0.0);
+        site_terms[b.i].emplace_back(b.i, b.j, b.eta, ph_ij);
+        site_terms[b.j].emplace_back(b.j, b.i, b.eta, std::conj(ph_ij));
     }
     double r_cut = std::min(cfg.Lx, cfg.Ly) / (2.0 * std::sqrt(2.0));
 
     // Precompute momentum grid k_x, k_y and d-wave form factor g_k = (cos kx - cos ky)/2
-    std::vector<double> kx(N), ky(N), gk(N);
+    // With opp_twist, Fmat uses periodic Bloch momenta kb while gk uses kinetic momentum k_u = kb + theta.
+    std::vector<double> kx(N), ky(N), kbx(N), kby(N), gk(N);
     for (int nx = 0; nx < cfg.Lx; ++nx) {
         for (int ny = 0; ny < cfg.Ly; ++ny) {
             int q = nx * cfg.Ly + ny;
+            kbx[q] = 2.0 * PI * nx / cfg.Lx;
+            kby[q] = 2.0 * PI * ny / cfg.Ly;
             kx[q] = 2.0 * PI * (nx + cfg.tx) / cfg.Lx;
             ky[q] = 2.0 * PI * (ny + cfg.ty) / cfg.Ly;
             gk[q] = 0.5 * (std::cos(kx[q]) - std::cos(ky[q]));
         }
     }
-    // Precompute DFT matrix U_dft[q, x] = exp(-i * k_q . x) / sqrt(N)
-    // Wait: Roth Eq. (456): c_{k,sigma} = (1/sqrt(N)) sum_r e^{i k.r} c_{r,sigma}
-    // So <c_{k}^dag c_{k'}> = (1/N) sum_{r,r'} e^{-i k.r + i k'.r'} <c_r^dag c_{r'}> = (1/N) sum_{r,r'} e^{-i k.r + i k'.r'} G(r', r)!
+    // Precompute DFT matrix Fmat[q, r] = exp(+i * k_q . r) / sqrt(N)
     std::vector<cd> Fmat(N * N);
     double inv_sN = 1.0 / std::sqrt((double)N);
     for (int q = 0; q < N; ++q) {
         for (int x = 0; x < cfg.Lx; ++x) {
             for (int y = 0; y < cfg.Ly; ++y) {
                 int r = x * cfg.Ly + y;
-                double ang = kx[q] * x + ky[q] * y;
+                double ang = (cfg.opp_twist ? kbx[q] : kx[q]) * x + (cfg.opp_twist ? kby[q] : ky[q]) * y;
                 Fmat[q * N + r] = cd(std::cos(ang), std::sin(ang)) * inv_sN;
             }
         }
@@ -873,8 +907,8 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
         const cd one(1.0, 0.0), zero(0.0, 0.0);
 
         // Half kinetic
-        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf.data(), N, wk.Wu.data(), Nup, &zero, tmpU.data(), Nup);
-        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf.data(), N, wk.Wd.data(), Ndn, &zero, tmpD.data(), Ndn);
+        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf_u.data(), N, wk.Wu.data(), Nup, &zero, tmpU.data(), Nup);
+        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf_d.data(), N, wk.Wd.data(), Ndn, &zero, tmpD.data(), Ndn);
         wk.Wu.swap(tmpU); wk.Wd.swap(tmpD);
 
         cd ou = c_overlap_and_gf(N, Nup, PhiTu.data(), wk.Wu.data(), Gu.data(), Obuf, ipiv, Wm);
@@ -888,7 +922,9 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
             wrat = std::max(0.0, ratio.real()); // phaseless/CP projection
             if (wrat <= 0.0) { wk.wt = 0.0; return; }
         } else {
-            wk.sgn *= ((ot / prev).real() >= 0.0 ? 1.0 : -1.0);
+            cd ratio = ot / prev;
+            wk.sgn *= (ratio.real() >= 0.0 ? 1.0 : -1.0);
+            wrat = std::abs(ratio);
         }
         wk.ov_u = ou; wk.ov_d = od;
         wk.wt *= wrat;
@@ -927,8 +963,8 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
         if (record_bp) wk.bp_cnt++;
 
         // Second half kinetic
-        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf.data(), N, wk.Wu.data(), Nup, &zero, tmpU.data(), Nup);
-        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf.data(), N, wk.Wd.data(), Ndn, &zero, tmpD.data(), Ndn);
+        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf_u.data(), N, wk.Wu.data(), Nup, &zero, tmpU.data(), Nup);
+        cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf_d.data(), N, wk.Wd.data(), Ndn, &zero, tmpD.data(), Ndn);
         wk.Wu.swap(tmpU); wk.Wd.swap(tmpD);
         ou = c_overlap_and_gf(N, Nup, PhiTu.data(), wk.Wu.data(), nullptr, Obuf, ipiv, Wm);
         od = c_overlap_and_gf(N, Ndn, PhiTd.data(), wk.Wd.data(), nullptr, Obuf, ipiv, Wm);
@@ -940,7 +976,9 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
             if (wr <= 0.0) { wk.wt = 0.0; return; }
             wk.wt *= wr;
         } else {
-            wk.sgn *= ((ot / prev).real() >= 0.0 ? 1.0 : -1.0);
+            cd ratio = ot / prev;
+            wk.sgn *= (ratio.real() >= 0.0 ? 1.0 : -1.0);
+            wk.wt *= std::abs(ratio);
         }
         wk.ov_u = ou; wk.ov_d = od;
 
@@ -950,7 +988,7 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
             wk.ov_u = c_overlap_and_gf(N, Nup, PhiTu.data(), wk.Wu.data(), nullptr, Obuf, ipiv, Wm);
             wk.ov_d = c_overlap_and_gf(N, Ndn, PhiTd.data(), wk.Wd.data(), nullptr, Obuf, ipiv, Wm);
         }
-        if (wk.wt > 100.0) wk.wt = 100.0;
+        if (!cfg.exact_check && wk.wt > 100.0) wk.wt = 100.0;
         if (wk.wt < 0.0 || !std::isfinite(wk.wt)) wk.wt = 0.0;
     };
 
@@ -981,16 +1019,17 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
     // Pair corr (raw) P_L^{PC} = (1/N^2) sum_{x,y} <Delta_x^dag Delta_y>.
     // Momentum pair corr: M_raw[k, k'] = Gu_k(k, k') * Gd_k(-k, -k') where Gu_k(k, k') = <c_{k,up}^dag c_{k',up}>.
     // Wait: for twisted BCs, -k means q_neg such that k(q_neg) = -k(q) mod 2pi (only exact for PBC/APBC).
-    // Compute -k index map (only if tx, ty in {0, 0.5}!).
-    bool has_inv_k = (std::abs(cfg.tx) < 1e-12 || std::abs(cfg.tx - 0.5) < 1e-12) &&
-                     (std::abs(cfg.ty) < 1e-12 || std::abs(cfg.ty - 0.5) < 1e-12);
+    // Compute -k index map (exact for PBC/APBC, and for ANY (tx, ty) when opp_twist == true!).
+    bool has_inv_k = cfg.opp_twist ||
+                     ((std::abs(cfg.tx) < 1e-12 || std::abs(cfg.tx - 0.5) < 1e-12) &&
+                      (std::abs(cfg.ty) < 1e-12 || std::abs(cfg.ty - 0.5) < 1e-12));
     std::vector<int> neg_k(N, 0);
     if (has_inv_k) {
         for (int nx = 0; nx < cfg.Lx; ++nx) {
             for (int ny = 0; ny < cfg.Ly; ++ny) {
                 int q = nx * cfg.Ly + ny;
-                int rx = (std::abs(cfg.tx) < 1e-12) ? ((cfg.Lx - nx) % cfg.Lx) : (cfg.Lx - 1 - nx);
-                int ry = (std::abs(cfg.ty) < 1e-12) ? ((cfg.Ly - ny) % cfg.Ly) : (cfg.Ly - 1 - ny);
+                int rx = (cfg.opp_twist || std::abs(cfg.tx) < 1e-12) ? ((cfg.Lx - nx) % cfg.Lx) : (cfg.Lx - 1 - nx);
+                int ry = (cfg.opp_twist || std::abs(cfg.ty) < 1e-12) ? ((cfg.Ly - ny) % cfg.Ly) : (cfg.Ly - 1 - ny);
                 neg_k[q] = rx * cfg.Ly + ry;
             }
         }
@@ -1002,8 +1041,8 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
         std::vector<int> ipiv;
         const cd one(1.0, 0.0), zero(0.0, 0.0);
         for (int s = wk.bp_cnt - 1; s >= 0; --s) {
-            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf.data(), N, Lu.data(), Nup, &zero, tmpU.data(), Nup);
-            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf.data(), N, Ld.data(), Ndn, &zero, tmpD.data(), Ndn);
+            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf_u.data(), N, Lu.data(), Nup, &zero, tmpU.data(), Nup);
+            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf_d.data(), N, Ld.data(), Ndn, &zero, tmpD.data(), Ndn);
             Lu.swap(tmpU); Ld.swap(tmpD);
             for (int i = 0; i < N; ++i) {
                 int8_t sp = wk.hs_bp[s * N + i];
@@ -1012,8 +1051,8 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
                 for (int c = 0; c < Nup; ++c) Lu[i * Nup + c] *= fu;
                 for (int c = 0; c < Ndn; ++c) Ld[i * Ndn + c] *= fd;
             }
-            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf.data(), N, Lu.data(), Nup, &zero, tmpU.data(), Nup);
-            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf.data(), N, Ld.data(), Ndn, &zero, tmpD.data(), Ndn);
+            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Nup, N, &one, eKhalf_u.data(), N, Lu.data(), Nup, &zero, tmpU.data(), Nup);
+            cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, Ndn, N, &one, eKhalf_d.data(), N, Ld.data(), Ndn, &zero, tmpD.data(), Ndn);
             Lu.swap(tmpU); Ld.swap(tmpD);
             if ((wk.bp_cnt - s) % cfg.ortho_int == 0) {
                 c_qr_ortho(N, Nup, Lu.data(), tau);
@@ -1136,7 +1175,7 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
                     for (int a = 0; a < N; ++a) {
                         docc += (Gu[a * N + a] * Gd[a * N + a]).real();
                         for (int b = 0; b < N; ++b)
-                            ek += Hk[a * N + b] * (Gu[b * N + a] + Gd[b * N + a]);
+                            ek += Hku[a * N + b] * Gu[b * N + a] + Hkd[a * N + b] * Gd[b * N + a];
                     }
                     double e_tot = (ek.real() + cfg.U * docc) / N;
                     if (std::isfinite(e_tot) && std::abs(e_tot) < 50.0) {
@@ -1152,15 +1191,15 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
         }
         // Now measure back-propagated observables on every walker!
         double pl_acc = 0.0, ql_acc = 0.0, cs_acc = 0.0, bp_w_acc = 0.0;
-        std::vector<double> b_GuT(N * N, 0.0), b_GdT(N * N, 0.0);
+        std::vector<cd> b_GuT(N * N, cd(0.0, 0.0)), b_GdT(N * N, cd(0.0, 0.0));
         std::vector<double> b_nk_u(N, 0.0), b_nk_d(N, 0.0);
         std::vector<double> b_M_raw(N * N, 0.0), b_cm(N, 0.0);
         std::vector<double> b_cp_r2(max_r2 + 1, 0.0);
         // Thread-local accumulators
         int nthr = omp_get_max_threads();
         std::vector<double> t_pl(nthr, 0), t_ql(nthr, 0), t_cs(nthr, 0), t_w(nthr, 0);
-        std::vector<std::vector<double>> t_GuT(nthr, std::vector<double>(N * N, 0.0));
-        std::vector<std::vector<double>> t_GdT(nthr, std::vector<double>(N * N, 0.0));
+        std::vector<std::vector<cd>> t_GuT(nthr, std::vector<cd>(N * N, cd(0.0, 0.0)));
+        std::vector<std::vector<cd>> t_GdT(nthr, std::vector<cd>(N * N, cd(0.0, 0.0)));
         std::vector<std::vector<double>> t_nku(nthr, std::vector<double>(N, 0.0));
         std::vector<std::vector<double>> t_nkd(nthr, std::vector<double>(N, 0.0));
         std::vector<std::vector<double>> t_Mraw(nthr, std::vector<double>(has_inv_k ? N * N : 1, 0.0));
@@ -1179,13 +1218,15 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
             for (int x = 0; x < N; ++x) {
                 for (int y = 0; y < N; ++y) {
                     double val = 0.0;
-                    for (const auto& [a1, b1, e1] : site_terms[x]) {
-                        for (const auto& [a2, b2, e2] : site_terms[y]) {
+                    for (const auto& [a1, b1, e1, ph1] : site_terms[x]) {
+                        cd cph1 = std::conj(ph1);
+                        for (const auto& [a2, b2, e2, ph2] : site_terms[y]) {
+                            cd cph2 = std::conj(ph2);
                             // Gu_T[i,j] = Gu[j,i] = <c_i^dag c_j>
-                            cd ww = Gu[a2 * N + a1] * Gd[b2 * N + b1]
-                                  + Gu[b2 * N + a1] * Gd[a2 * N + b1]
-                                  + Gu[a2 * N + b1] * Gd[b2 * N + a1]
-                                  + Gu[b2 * N + b1] * Gd[a2 * N + a1];
+                            cd ww = (cph1 * ph2) * Gu[a2 * N + a1] * Gd[b2 * N + b1]
+                                  + (cph1 * cph2) * Gu[b2 * N + a1] * Gd[a2 * N + b1]
+                                  + (ph1 * ph2) * Gu[a2 * N + b1] * Gd[b2 * N + a1]
+                                  + (ph1 * cph2) * Gu[b2 * N + b1] * Gd[a2 * N + a1];
                             val += (e1 * e2 / 32.0) * ww.real();
                         }
                     }
@@ -1199,11 +1240,11 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
             t_cs[tid] += wt * eval_S_pi_pi(Gu, Gd);
             for (int a = 0; a < N; ++a)
                 for (int b = 0; b < N; ++b) {
-                    t_GuT[tid][a * N + b] += wt * Gu[b * N + a].real();
-                    t_GdT[tid][a * N + b] += wt * Gd[b * N + a].real();
+                    t_GuT[tid][a * N + b] += wt * Gu[b * N + a];
+                    t_GdT[tid][a * N + b] += wt * Gd[b * N + a];
                 }
 
-            // Momentum-space G_k: Gu_k(k, k') = <c_k^dag c_{k'}> = (F^* Gu^T F^T)(k, k')
+            // Momentum-space G_k: Gu_k(k, k') = <c_k^dag c_{k'}> = (F * Gu^T * F^dag)(k, k')
             if (has_inv_k) {
                 const cd one(1.0, 0.0), zero(0.0, 0.0);
                 std::vector<cd> GuT(N * N), GdT(N * N), tmp(N * N), Guk(N * N), Gdk(N * N);
@@ -1212,13 +1253,11 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
                         GuT[a * N + b] = Gu[b * N + a];
                         GdT[a * N + b] = Gd[b * N + a];
                     }
-                // F^* * GuT * F^T
-                std::vector<cd> Fc(N * N);
-                for (int i = 0; i < N * N; ++i) Fc[i] = std::conj(Fmat[i]);
-                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, N, N, &one, Fc.data(), N, GuT.data(), N, &zero, tmp.data(), N);
-                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasTrans, N, N, N, &one, tmp.data(), N, Fmat.data(), N, &zero, Guk.data(), N);
-                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, N, N, &one, Fc.data(), N, GdT.data(), N, &zero, tmp.data(), N);
-                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasTrans, N, N, N, &one, tmp.data(), N, Fmat.data(), N, &zero, Gdk.data(), N);
+                // F * GuT * F^dag (matches c_r = (1/sqrt(N)) sum_k e^{+i k.r} c_k)
+                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, N, N, &one, Fmat.data(), N, GuT.data(), N, &zero, tmp.data(), N);
+                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasConjTrans, N, N, N, &one, tmp.data(), N, Fmat.data(), N, &zero, Guk.data(), N);
+                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, N, N, N, &one, Fmat.data(), N, GdT.data(), N, &zero, tmp.data(), N);
+                cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasConjTrans, N, N, N, &one, tmp.data(), N, Fmat.data(), N, &zero, Gdk.data(), N);
                 for (int q = 0; q < N; ++q) {
                     t_nku[tid][q] += wt * Guk[q * N + q].real();
                     t_nkd[tid][q] += wt * Gdk[q * N + q].real();
@@ -1250,19 +1289,21 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
                 for (int i = 0; i < N * N; ++i) b_M_raw[i] += t_Mraw[tid][i];
             }
         }
-        // Block-level Wick subtraction for P_L^{PC,conn} and Q_L^{PC,conn}
+        // Block-level Wick subtraction for P_L^{PC,conn} and Q_L^{PC,conn} (complex-exact for twisted BCs)
         for (int i = 0; i < N * N; ++i) { b_GuT[i] /= bp_w_acc; b_GdT[i] /= bp_w_acc; }
         double pl_w = 0.0, ql_w = 0.0;
         for (int x = 0; x < N; ++x) {
             for (int y = 0; y < N; ++y) {
                 double wick = 0.0;
-                for (const auto& [a1, b1, e1] : site_terms[x]) {
-                    for (const auto& [a2, b2, e2] : site_terms[y]) {
-                        double ww = b_GuT[a1 * N + a2] * b_GdT[b1 * N + b2]
-                                  + b_GuT[a1 * N + b2] * b_GdT[b1 * N + a2]
-                                  + b_GuT[b1 * N + a2] * b_GdT[a1 * N + b2]
-                                  + b_GuT[b1 * N + b2] * b_GdT[a1 * N + a2];
-                        wick += (e1 * e2 / 32.0) * ww;
+                for (const auto& [a1, b1, e1, ph1] : site_terms[x]) {
+                    cd cph1 = std::conj(ph1);
+                    for (const auto& [a2, b2, e2, ph2] : site_terms[y]) {
+                        cd cph2 = std::conj(ph2);
+                        cd ww = (cph1 * ph2) * b_GuT[a1 * N + a2] * b_GdT[b1 * N + b2]
+                              + (cph1 * cph2) * b_GuT[a1 * N + b2] * b_GdT[b1 * N + a2]
+                              + (ph1 * ph2) * b_GuT[b1 * N + a2] * b_GdT[a1 * N + b2]
+                              + (ph1 * cph2) * b_GuT[b1 * N + b2] * b_GdT[a1 * N + a2];
+                        wick += (e1 * e2 / 32.0) * ww.real();
                     }
                 }
                 pl_w += wick;
@@ -1344,6 +1385,10 @@ static void run_corr_cpafqmc(const CorrConfig& cfg) {
         ofs << "  \"Nup\": " << Nup << ", \"Ndn\": " << Ndn << ", \"U\": " << cfg.U << ", \"dt\": " << cfg.dt << ",\n";
         ofs << "  \"pbc_x\": " << (cfg.pbc_x ? "true" : "false") << ", \"pbc_y\": " << (cfg.pbc_y ? "true" : "false") << ",\n";
         ofs << "  \"tx\": " << cfg.tx << ", \"ty\": " << cfg.ty << ",\n";
+        ofs << "  \"opp_twist\": " << (cfg.opp_twist ? "true" : "false") << ",\n";
+        if (cfg.opp_twist) {
+            ofs << "  \"tx_dn\": " << -cfg.tx << ", \"ty_dn\": " << -cfg.ty << ",\n";
+        }
         ofs << "  \"nw\": " << cfg.nw << ", \"n_blk\": " << cfg.n_blk << ", \"bp_len\": " << cfg.bp_len << ",\n";
         ofs << "  \"E_per_site\": " << e_m << ", \"E_se\": " << e_se << ",\n";
         ofs << "  \"E_kin_per_site\": " << ek_m << ", \"E_kin_se\": " << ek_se << ",\n";
@@ -1479,6 +1524,7 @@ int main(int argc, char** argv) {
             else if (k == "out") cfg.out_json = v;
             else if (k == "exact") cfg.exact_check = (std::stoi(v) != 0);
             else if (k == "trial_stag") cfg.trial_stag = std::stod(v);
+            else if (k == "opp_twist") cfg.opp_twist = (std::stoi(v) != 0);
         });
         run_corr_cpafqmc(cfg);
     } else {

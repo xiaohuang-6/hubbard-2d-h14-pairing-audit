@@ -521,7 +521,17 @@
         0.0,
         0.0
       ],
-      "cluster": "4x3"
+      "cluster": "4x3",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        0.0,
+        0.0
+      ],
+      "twist_spin_convention": "TRIM_self_conjugate",
+      "twist_up_over_2pi": [
+        0.0,
+        0.0
+      ]
     },
     {
       "N": 36,
@@ -534,7 +544,17 @@
         0.25,
         0.25
       ],
-      "cluster": "6x6"
+      "cluster": "6x6",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        -0.25,
+        -0.25
+      ],
+      "twist_spin_convention": "opposite_spin_twists",
+      "twist_up_over_2pi": [
+        0.25,
+        0.25
+      ]
     },
     {
       "N": 72,
@@ -547,7 +567,17 @@
         0.5,
         0.0
       ],
-      "cluster": "6r2x6r2"
+      "cluster": "6r2x6r2",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        0.5,
+        0.0
+      ],
+      "twist_spin_convention": "TRIM_self_conjugate",
+      "twist_up_over_2pi": [
+        0.5,
+        0.0
+      ]
     },
     {
       "N": 72,
@@ -560,7 +590,17 @@
         0.0,
         0.5
       ],
-      "cluster": "12x6"
+      "cluster": "12x6",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        0.0,
+        0.5
+      ],
+      "twist_spin_convention": "TRIM_self_conjugate",
+      "twist_up_over_2pi": [
+        0.0,
+        0.5
+      ]
     },
     {
       "N": 144,
@@ -573,7 +613,17 @@
         0.5,
         0.5
       ],
-      "cluster": "12x12"
+      "cluster": "12x12",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        0.5,
+        0.5
+      ],
+      "twist_spin_convention": "TRIM_self_conjugate",
+      "twist_up_over_2pi": [
+        0.5,
+        0.5
+      ]
     },
     {
       "N": 288,
@@ -586,7 +636,17 @@
         0.0,
         0.5
       ],
-      "cluster": "12r2x12r2"
+      "cluster": "12r2x12r2",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        0.0,
+        0.5
+      ],
+      "twist_spin_convention": "TRIM_self_conjugate",
+      "twist_up_over_2pi": [
+        0.0,
+        0.5
+      ]
     },
     {
       "N": 324,
@@ -599,7 +659,17 @@
         0.25,
         0.25
       ],
-      "cluster": "18x18"
+      "cluster": "18x18",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        -0.25,
+        -0.25
+      ],
+      "twist_spin_convention": "opposite_spin_twists",
+      "twist_up_over_2pi": [
+        0.25,
+        0.25
+      ]
     },
     {
       "N": 576,
@@ -612,7 +682,17 @@
         0.5,
         0.5
       ],
-      "cluster": "24x24"
+      "cluster": "24x24",
+      "preserves_k_minus_k_pairing": true,
+      "twist_dn_over_2pi": [
+        0.5,
+        0.5
+      ],
+      "twist_spin_convention": "TRIM_self_conjugate",
+      "twist_up_over_2pi": [
+        0.5,
+        0.5
+      ]
     }
   ],
   "problem": "PC-4354",

@@ -381,10 +381,15 @@ def closed_shell_catalog() -> list[dict]:
             entries[(tx, ty)] = (gap, float(eps[Nup - 1]))
         pbc_gap, pbc_ef = entries[(0.0, 0.0)]
         best_t, (best_g, best_ef) = max(entries.items(), key=lambda kv: kv[1][0])
+        is_trim = (best_t[0] in (0.0, 0.5)) and (best_t[1] in (0.0, 0.5))
         cat.append({
             "cluster": name, "N": N, "N_up": Nup,
             "PBC_gap": pbc_gap, "PBC_eF": pbc_ef,
             "best_twist_over_2pi": [best_t[0], best_t[1]],
+            "twist_up_over_2pi": [best_t[0], best_t[1]],
+            "twist_dn_over_2pi": [best_t[0], best_t[1]] if is_trim else [-best_t[0], -best_t[1]],
+            "twist_spin_convention": "TRIM_self_conjugate" if is_trim else "opposite_spin_twists",
+            "preserves_k_minus_k_pairing": True,
             "best_gap": best_g, "best_eF": best_ef,
         })
     return cat

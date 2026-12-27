@@ -149,8 +149,9 @@ def certify_open_shell_theorem() -> dict:
     HU_sym = sp_sym.Matrix([[sp_sym.Rational(v.numerator, v.denominator) for v in row] for row in HU])
     assert HU_sym == 8 * sp_sym.eye(4) + sp_sym.ones(4, 4)
 
-    # Also build exact 16x16 HU on full 3up+3dn shell to report complete splitting!
+    # Also build exact 16x16 HU and S^2 on full 3up+3dn (Sz=0) shell to prove exact sector structure!
     HU16 = [[0] * 16 for _ in range(16)]
+    S2_16 = [[0] * 16 for _ in range(16)]
     for k1 in range(4):
         for k2 in range(4):
             for k3 in range(4):
@@ -168,7 +169,84 @@ def certify_open_shell_theorem() -> dict:
                         s4, g4 = apply_cdag(s3, k1)
                         if g4 == 0: continue
                         HU16[all_basis.index(s4)][j] += g1 * g2 * g3 * g4
-    HU16_ev = sorted(int(k) for k, m in sp_sym.Matrix(HU16).eigenvals().items() for _ in range(m))
+    # S^2 = S^- S^+ on Sz=0
+    for k in range(4):
+        for q in range(4):
+            for j, st in enumerate(all_basis):
+                s1, g1 = apply_c(st, 4 + q)
+                if g1 == 0: continue
+                s2, g2 = apply_cdag(s1, q)
+                if g2 == 0: continue
+                s3, g3 = apply_c(s2, k)
+                if g3 == 0: continue
+                s4, g4 = apply_cdag(s3, 4 + k)
+                if g4 == 0: continue
+                S2_16[all_basis.index(s4)][j] += g1 * g2 * g3 * g4
+    HU16_sym = sp_sym.Matrix(HU16)
+    S2_16_sym = sp_sym.Matrix(S2_16)
+    assert HU16_sym * S2_16_sym == S2_16_sym * HU16_sym
+    HU16_ev = sorted(int(k) for k, m in HU16_sym.eigenvals().items() for _ in range(m))
+
+    # Decompose all 16 Sz=0 states by (K, S) and exact eigenvalue of (N/U)*H_U
+    by_K: dict[tuple[Fraction, Fraction], list[int]] = {}
+    for idx in range(16):
+        a, b = divmod(idx, 4)
+        Ktot = ((-kvecs[a][0] - kvecs[b][0]) % 2, (-kvecs[a][1] - kvecs[b][1]) % 2)
+        by_K.setdefault(Ktot, []).append(idx)
+    sector_decomp = []
+    n_e8_s0_k0 = 0
+    n_e8_s1_k0 = 0
+    n_e8_s1_knz = 0
+    for Ktot in sorted(by_K.keys()):
+        idxs = by_K[Ktot]
+        subH = sp_sym.Matrix([[HU16[i][j] for j in idxs] for i in idxs])
+        subS = sp_sym.Matrix([[S2_16[i][j] for j in idxs] for i in idxs])
+        s_evs = sorted(subS.eigenvals().keys())
+        for e_s2 in s_evs:
+            P = sp_sym.eye(len(idxs))
+            for other in s_evs:
+                if other != e_s2:
+                    P = P * (subS - other * sp_sym.eye(len(idxs))) / (e_s2 - other)
+            B = sp_sym.Matrix.hstack(*P.columnspace())
+            H_res = (B.T * B).inv() * B.T * subH * B
+            ev_h = sorted((int(k), int(m)) for k, m in H_res.eigenvals().items())
+            S_val = 0 if e_s2 == 0 else 1
+            sector_decomp.append({
+                "K_over_pi": [str(Ktot[0]), str(Ktot[1])],
+                "S": S_val,
+                "E_times_N_over_U_mult": [[eh, mm] for eh, mm in ev_h],
+            })
+            for eh, mm in ev_h:
+                if eh == 8:
+                    if S_val == 0 and Ktot == (Fraction(0), Fraction(0)):
+                        n_e8_s0_k0 += mm
+                    elif S_val == 1 and Ktot == (Fraction(0), Fraction(0)):
+                        n_e8_s1_k0 += mm
+                    elif S_val == 1:
+                        n_e8_s1_knz += mm
+    assert n_e8_s0_k0 == 1 and n_e8_s1_k0 == 2 and n_e8_s1_knz == 4
+    assert sum(1 for e in HU16_ev if e == 8) == 7
+
+    # Exact K=0 basis spin and D4 irrep check:
+    # S^2 on K=0 basis [(0,1),(1,0),(2,3),(3,2)]
+    k0_idxs = [all_basis.index(st) for st in basis_k0]
+    S2_k0 = sp_sym.Matrix([[S2_16[i][j] for j in k0_idxs] for i in k0_idxs])
+    psi_d_vec = sp_sym.Matrix([sp_sym.Rational(1, 2), sp_sym.Rational(1, 2), sp_sym.Rational(-1, 2), sp_sym.Rational(-1, 2)])
+    psi_s_vec = sp_sym.Matrix([sp_sym.Rational(1, 2)] * 4)
+    t1_vec = sp_sym.Matrix([1, -1, 0, 0])
+    t2_vec = sp_sym.Matrix([0, 0, 1, -1])
+    assert S2_k0 * psi_d_vec == sp_sym.zeros(4, 1)
+    assert S2_k0 * psi_s_vec == sp_sym.zeros(4, 1)
+    assert S2_k0 * t1_vec == 2 * t1_vec
+    assert S2_k0 * t2_vec == 2 * t2_vec
+    # D4: C4 maps (0,1,2,3)->(2,3,1,0); Sx maps (0,1,2,3)->(1,0,2,3)
+    C4 = sp_sym.Matrix([[0, 0, 0, 1], [0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0]])
+    Sx = sp_sym.Matrix([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+    assert C4 * psi_d_vec == -psi_d_vec and Sx * psi_d_vec == psi_d_vec  # B1
+    assert C4 * psi_s_vec == psi_s_vec and Sx * psi_s_vec == psi_s_vec    # A1
+    assert C4 * t1_vec == t2_vec and C4 * t2_vec == -t1_vec               # E
+    assert HU_sym * psi_d_vec == 8 * psi_d_vec and HU_sym * psi_s_vec == 12 * psi_s_vec
+    assert HU_sym * t1_vec == 8 * t1_vec and HU_sym * t2_vec == 8 * t2_vec
 
     # B1 (d-wave) eigenstate in K=0 basis: |psi_d> = (|0>+|1>-|2>-|3>)/2
     psi_d = [Fraction(1, 2), Fraction(1, 2), Fraction(-1, 2), Fraction(-1, 2)]
@@ -259,7 +337,13 @@ def certify_open_shell_theorem() -> dict:
         "g0_arb": str(g0_arb),
         "HU_K0_matrix_times_N_over_U": "8*I_4 + J_4",
         "HU_K0_eigenvalues_times_N_over_U": [8, 8, 8, 12],
+        "HU_S0_K0_eigenvalues_times_N_over_U": [8, 12],
+        "HU_Sz0_lowest_level_8_degeneracy": 7,
+        "HU_Sz0_lowest_level_8_breakdown": {"S0_K0_B1": n_e8_s0_k0, "S1_K0_E": n_e8_s1_k0, "S1_K_diag": n_e8_s1_knz},
         "HU_full_16_eigenvalues_times_N_over_U": HU16_ev,
+        "HU_full_16_sector_decomposition": sector_decomp,
+        "sector_restriction": "S=0, K=0",
+        "unrestricted_U0plus_gs_claimed": False,
         "psi_d_exact": ["1/2", "1/2", "-1/2", "-1/2"],
         "M_d_exact": "(15/16) p_0 p_0^T - (1/16)(I_4 - p_0 p_0^T)",
         "lambda_0_canonical": "15/16",
